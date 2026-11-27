@@ -76,8 +76,13 @@ details{font-size:.84rem}
 <main id="login-page">
   <section class="card" style="max-width:520px;margin:38px auto">
     <h1>Soporte interno</h1>
-    <p style="margin:9px 0 18px">Entra con tu correo autorizado. Te enviaremos un enlace de acceso de un solo uso.</p>
+    <p style="margin:9px 0 18px">Entra con tu correo autorizado. Te enviaremos un enlace y un código de acceso de un solo uso.</p>
     <form id="login"><label for="login-email">Correo corporativo</label><input type="email" id="login-email" placeholder="nombre@empresa.com" autocomplete="email" required><p id="login-result" role="status" style="margin:12px 0;min-height:1.5em"></p><button type="submit" class="primary">Enviar enlace</button></form>
+    <form id="verify-code" hidden style="margin-top:16px">
+      <label for="access-code">Código del correo</label>
+      <input id="access-code" autocomplete="one-time-code" inputmode="numeric" pattern="[0-9]{8}" maxlength="8" placeholder="8 dígitos" required>
+      <button class="primary" type="submit" style="margin-top:12px">Verificar código</button>
+    </form>
   </section>
 </main>
 <main id="portal" hidden>
@@ -122,6 +127,9 @@ const bindingKey = "ism-soporte-interno-login";
 const loginForm = document.getElementById("login");
 const loginNote = document.getElementById("login-result");
 const loginButton = loginForm.querySelector("button");
+const codeForm = document.getElementById("verify-code");
+const codeInput = document.getElementById("access-code");
+let pendingToken = "";
 const loginPage = document.getElementById("login-page");
 const portal = document.getElementById("portal");
 async function api(path,options={}) {
@@ -139,15 +147,20 @@ function hidePortal(message="") {
   portal.hidden=true;
   document.getElementById("logout").hidden=true;
   loginNote.textContent=message;
+  codeForm.hidden=true;
+  codeForm.reset();
+  pendingToken="";
 }
 loginForm.addEventListener("submit",async event=>{
   event.preventDefault();
   loginButton.disabled=true;
   try {
     const binding=Array.from(crypto.getRandomValues(new Uint8Array(32)),n=>n.toString(16).padStart(2,"0")).join("");
-    localStorage.setItem(bindingKey,binding);
+    try { localStorage.setItem(bindingKey,binding); } catch {}
+    codeForm.hidden=true;
+    pendingToken="";
     const output=await sendJson("/auth/request",{email:document.getElementById("login-email").value,binding});
-    loginNote.textContent=output.message+" Ábrelo en este mismo navegador.";
+    loginNote.textContent=output.message+" Si lo abres en otro navegador, usa el código del correo.";
   } catch(error) { loginNote.textContent=error.message; }
   finally { loginButton.disabled=false; }
 });
@@ -156,25 +169,54 @@ document.getElementById("logout").addEventListener("click",async()=>{
   form.reset();
   hidePortal("Sesión cerrada.");
 });
+async function enterPortal(credentials) {
+  const signed=await sendJson("/auth/exchange",credentials);
+  accessToken=signed.token;
+  try { localStorage.removeItem(bindingKey); } catch {}
+  retailers=(await api("/catalog")).catalog;
+  chooseRetailer("chedraui");
+  pendingToken="";
+  codeForm.reset();
+  loginPage.hidden=true;
+  portal.hidden=false;
+  document.getElementById("logout").hidden=false;
+}
+
+function showCodeForm(message) {
+  loginNote.textContent=message;
+  codeForm.hidden=false;
+  codeInput.focus();
+}
+
+codeForm.addEventListener("submit",async event=>{
+  event.preventDefault();
+  if (!pendingToken) return;
+  const button=codeForm.querySelector("button");
+  button.disabled=true;
+  try { await enterPortal({token:pendingToken,code:codeInput.value.trim()}); }
+  catch(error) { loginNote.textContent=error.message; }
+  finally { button.disabled=false; }
+});
+
 async function openPortal() {
-  const token=new URLSearchParams(location.hash.slice(1)).get("acceso");
-  if (!token) return;
+  const requested=new URLSearchParams(location.hash.slice(1)).get("acceso");
+  if (!requested) return;
   history.replaceState(null,"",location.pathname);
+  pendingToken=requested;
+  let binding;
+  try { binding=localStorage.getItem(bindingKey); } catch {}
+  if (!binding) {
+    showCodeForm("Escribe el código de ocho dígitos que llegó en el mismo correo.");
+    return;
+  }
   loginNote.textContent="Validando el enlace…";
   loginButton.disabled=true;
-  try {
-    const binding=localStorage.getItem(bindingKey);
-    const signed=await sendJson("/auth/exchange",{token,binding});
-    localStorage.removeItem(bindingKey);
-    accessToken=signed.token;
-    retailers=(await api("/catalog")).catalog;
-    chooseRetailer("chedraui");
-    loginPage.hidden=true;
-    portal.hidden=false;
-    document.getElementById("logout").hidden=false;
-  } catch(error) { hidePortal(error.message); }
-  finally { loginButton.disabled=false; }
+  try { await enterPortal({token:pendingToken,binding}); }
+  catch(error) {
+    showCodeForm("Usa el código del mismo correo. Si tu enlace anterior no incluye código, solicita uno nuevo.");
+  } finally { loginButton.disabled=false; }
 }
+
 const buttons = [...document.querySelectorAll("[data-retailer]")];
 const byId = id => document.getElementById(id);
 const store = byId("store");
@@ -336,3 +378,4 @@ openPortal();
 </script>
 </body>
 </html>
+
